@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+from collections import Counter
 from dataclasses import asdict
 from pathlib import Path
 
@@ -127,8 +128,9 @@ def send(requests: dict[int, dict], path: Path) -> None:
                     "Run the same command again tomorrow."
                 ) from None
             raise SystemExit(f"Gemini refused the request: {error.message}") from None
-    for row in failed[:5]:
-        print(f"group {row['group']}: {row['error']}")
+        finally:
+            for reason, count in Counter(row["error"] for row in failed).most_common():
+                print(f"{count} failed: {reason}", flush=True)
     if failed:
         print("Run the same command again to retry only the failed groups.")
 
