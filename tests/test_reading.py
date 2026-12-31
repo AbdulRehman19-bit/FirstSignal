@@ -1,6 +1,7 @@
 import json
 from types import SimpleNamespace as NS
 
+import httpx2
 import pandas as pd
 import pytest
 from google.genai import errors, types
@@ -118,12 +119,14 @@ def test_failed_answers_are_reported_not_dropped():
         (STOP, None),
         client_error(429, "RequestsPerMinute"),
         errors.ServerError(503, {"error": {"message": "busy", "status": "UNAVAILABLE"}}),
+        httpx2.RemoteProtocolError("Server disconnected without sending a response."),
+        httpx2.ReadTimeout("too slow"),
     ]
     client = fake_client(dict(enumerate(answers)))
     requests = {i: {"model": i} for i in range(len(answers))}
     rows = {row["group"]: row for row in read_all(client, requests, seconds_between=0)}
     assert rows[0]["output_tokens"] == 5 and "error" not in rows[0]
-    assert len(rows) == 6 and all("error" in rows[i] for i in range(1, 6))
+    assert len(rows) == 8 and all("error" in rows[i] for i in range(1, 8))
 
 
 @pytest.mark.parametrize("error", [client_error(400), client_error(429, "RequestsPerDay")])
