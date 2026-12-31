@@ -1,9 +1,20 @@
 import json
 from types import SimpleNamespace as NS
 
+import groq
+import httpx
 import pandas as pd
+import pytest
 
-from firstsignal.reading import assign, build_requests, mask, prepare, successes
+from firstsignal.reading import (
+    MODEL,
+    assign,
+    build_requests,
+    load_readings,
+    mask,
+    prepare,
+    read_all,
+)
 
 GROUPS = pd.DataFrame(
     [{"make": "CHEVROLET", "model": "BOLT EV", "system": "electrical"}], index=[42]
@@ -36,10 +47,10 @@ def test_mask_catches_plurals_short_dates_and_links():
 
 
 def test_request_reveals_neither_vehicle_nor_which_complaints_are_recent():
-    request = build_requests(prepare(visible(6), GROUPS), GROUPS)[0]
-    sent = json.dumps(dict(request["params"]), default=str).lower()
+    requests = build_requests(prepare(visible(6), GROUPS), GROUPS)
+    sent = json.dumps(requests[42]["messages"]).lower()
     assert not any(word in sent for word in ("chevy", "bolt", "2020", "recent"))
-    assert request["custom_id"] == "group-42" and sent.count("<complaint id") == 6
+    assert list(requests) == [42] and sent.count("<complaint id") == 6
 
 
 def test_large_groups_are_sampled_and_numbered_from_one():
@@ -72,20 +83,48 @@ def test_real_quotes_pass():
     assert checks["exact quotes"] == 2
 
 
-def test_cut_off_and_invalid_answers_are_skipped():
-    def item(group, stop="end_turn", text=None, kind="succeeded"):
-        text = text or json.dumps(reading([1], "x"))
-        usage = NS(input_tokens=1, output_tokens=1)
-        blocks = [NS(type="thinking"), NS(type="text", text=text)]
-        message = NS(stop_reason=stop, content=blocks, model="m", usage=usage)
-        return NS(custom_id=f"group-{group}", result=NS(type=kind, message=message))
+def fake_client(answers):
+    """Stands in for Groq: each request's model name picks its answer."""
 
-    items = [
-        item(1),
-        item(2, stop="max_tokens"),
-        item(3, stop="refusal"),
-        item(4, text="{"),
-        item(5, kind="errored"),
-    ]
-    client = NS(messages=NS(batches=NS(results=lambda _id: items)))
-    assert [row["group"] for row in successes(client, "batch")] == [1]
+    def create(model, **_):
+        answer = answers[model]
+        if isinstance(answer, Exception):
+            raise answer
+        reason, text = answer
+        choice = NS(finish_reason=reason, message=NS(content=text))
+        return NS(choices=[choice], usage=NS(prompt_tokens=10, completion_tokens=5))
+
+    return NS(chat=NS(completions=NS(create=create)))
+
+
+def http_error(kind, status):
+    response = httpx.Response(status, request=httpx.Request("POST", "https://example.test"))
+    return kind("no", response=response, body=None)
+
+
+def test_failed_answers_are_reported_not_dropped():
+    client = fake_client(
+        {
+            "good": ("stop", json.dumps(reading([1], "x"))),
+            "cut off": ("length", "{"),
+            "wrong shape": ("stop", "{}"),
+            "too large": http_error(groq.APIStatusError, 413),
+        }
+    )
+    names = ["good", "cut off", "wrong shape", "too large"]
+    rows = {r["group"]: r for r in read_all(client, {i: {"model": n} for i, n in enumerate(names)})}
+    assert len(rows) == 4 and "error" not in rows[0]
+    assert all("error" in rows[i] for i in (1, 2, 3))
+
+
+def test_a_rejected_key_stops_the_run():
+    client = fake_client({"m": http_error(groq.AuthenticationError, 401)})
+    with pytest.raises(groq.AuthenticationError):
+        list(read_all(client, {1: {"model": "m"}}))
+
+
+def test_answers_from_another_model_are_ignored(tmp_path):
+    path = tmp_path / "readings.jsonl"
+    rows = [{"group": 1, "model": MODEL}, {"group": 2, "model": "other"}]
+    path.write_text("\n".join(map(json.dumps, rows)))
+    assert list(load_readings(path)) == [1]

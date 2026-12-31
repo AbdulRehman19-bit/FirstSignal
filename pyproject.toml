@@ -5,18 +5,23 @@ description = "Tests whether reading car complaints flags defects better than co
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-    "anthropic>=1.0",
+    "groq>=1.7.0",
     "joblib>=1.4",
     "numpy>=2.0",
     "pandas>=2.2",
     "pyarrow>=16",
     "pydantic>=2.7",
+    "python-dotenv>=1.2.5",
     "scikit-learn>=1.5",
 ]
 
 
 [dependency-groups]
-dev = ["pytest>=8", "ruff>=0.6"]
+dev = [
+    "httpx>=0.29.0",
+    "pytest>=8",
+    "ruff>=0.6",
+]
 
 [build-system]
 requires = ["hatchling"]

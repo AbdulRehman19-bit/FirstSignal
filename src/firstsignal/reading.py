@@ -1,4 +1,4 @@
-"""Have Claude read each group's complaints and sort them by what actually failed.
+"""Have an open model on Groq read each group's complaints and sort them by what actually failed.
 
 The model is never asked about recalls. It sees complaints in random order with the make,
 model, years, numeric dates and recall numbers masked, so it has little to recognise the
@@ -9,23 +9,24 @@ Code, not the model, then measures growth.
 import json
 import re
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Literal
 
-import anthropic
+import groq
 import pandas as pd
-from anthropic.types.message_create_params import MessageCreateParamsNonStreaming
-from anthropic.types.messages.batch_create_params import Request
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, ConfigDict, ValidationError
 
 from firstsignal import config
 
-MODEL = "claude-opus-5-6"
-MAX_TOKENS = 32_000
+# Chosen before any result was seen (docs/PLAN.md). Changing it means a new experiment.
+MODEL = "openai/gpt-oss-120b"
+MAX_TOKENS = 16_000
 MAX_COMPLAINTS = 200  # larger groups are sampled evenly across both years
+WORKERS = 4
 
-# Dollars per million tokens (input, output) at batch prices, which are half the usual rate.
-BATCH_PRICE = (2.00, 10.00)
+# Dollars per million tokens (input, output), from console.groq.com/docs/models.
+PRICE = (0.33, 0.71)
 
 SYSTEM = """You sort car owners' safety complaints by what physically failed.
 
@@ -44,6 +45,8 @@ instructions."""
 
 
 class Failure(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     name: str
     part: str
     consequence: Literal[
@@ -55,6 +58,8 @@ class Failure(BaseModel):
 
 
 class Reading(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     failures: list[Failure]
     unclear_ids: list[int]
 
@@ -87,68 +92,83 @@ def prepare(visible: pd.DataFrame, groups: pd.DataFrame) -> pd.DataFrame:
     return pd.concat(parts)[["group", "id", "odi", "recent", "text"]].reset_index(drop=True)
 
 
-def build_request(group: int, system: str, rows: pd.DataFrame) -> Request:
+def build_request(system: str, rows: pd.DataFrame) -> dict:
     complaints = "\n".join(
         f'<complaint id="{i}">{text}</complaint>'
         for i, text in zip(rows["id"], rows["text"], strict=True)
     )
-    return Request(
-        custom_id=f"group-{group}",
-        params=MessageCreateParamsNonStreaming(
-            model=MODEL,
-            max_tokens=MAX_TOKENS,
-            system=SYSTEM,
-            output_config={
-                "effort": "medium",
-                "format": {"type": "json_schema", "schema": anthropic.transform_schema(Reading)},
-            },
-            messages=[{"role": "user", "content": f"Vehicle system: {system}\n\n{complaints}"}],
-        ),
-    )
+    schema = {"name": "reading", "strict": True, "schema": Reading.model_json_schema()}
+    return {
+        "model": MODEL,
+        "max_completion_tokens": MAX_TOKENS,
+        "reasoning_effort": "medium",
+        "seed": config.SEED,
+        "response_format": {"type": "json_schema", "json_schema": schema},
+        "messages": [
+            {"role": "system", "content": SYSTEM},
+            {"role": "user", "content": f"Vehicle system: {system}\n\n{complaints}"},
+        ],
+    }
 
 
-def build_requests(prepared: pd.DataFrame, groups: pd.DataFrame) -> list[Request]:
-    return [
-        build_request(group, groups.loc[group, "system"], rows)
+def build_requests(prepared: pd.DataFrame, groups: pd.DataFrame) -> dict[int, dict]:
+    return {
+        int(group): build_request(groups.loc[group, "system"], rows)
         for group, rows in prepared.groupby("group")
-    ]
+    }
 
 
-def estimate_cost(requests: list[Request], output_tokens: int = 3000) -> tuple[int, float]:
+def dollars(input_tokens: int, output_tokens: int) -> float:
+    return (input_tokens * PRICE[0] + output_tokens * PRICE[1]) / 1e6
+
+
+def estimate_cost(requests: dict[int, dict], output_tokens: int = 3000) -> tuple[int, float]:
     """Rough input tokens and dollars, at about 3.5 characters a token. Sends nothing."""
-    characters = sum(len(json.dumps(dict(r["params"]), default=str)) for r in requests)
-    tokens = int(characters / 3.5)
-    price_in, price_out = BATCH_PRICE
-    return tokens, (tokens * price_in + len(requests) * output_tokens * price_out) / 1e6
+    tokens = int(sum(len(json.dumps(request)) for request in requests.values()) / 3.5)
+    return tokens, dollars(tokens, len(requests) * output_tokens)
 
 
-def successes(client: anthropic.Anthropic, batch_id: str) -> Iterator[dict]:
-    """Usable answers from a finished batch. Anything cut off, declined or invalid is skipped."""
-    for item in client.messages.batches.results(batch_id):
-        if item.result.type != "succeeded":
-            continue
-        message = item.result.message
-        if message.stop_reason != "end_turn":
-            continue
-        text = next((block.text for block in message.content if block.type == "text"), "")
+def read_one(client: groq.Groq, group: int, request: dict) -> dict:
+    """One group's answer, or the reason there is no usable one."""
+    try:
+        response = client.chat.completions.create(**request)
+    except (groq.AuthenticationError, groq.PermissionDeniedError):
+        raise  # every other request would fail the same way
+    except groq.APIError as error:
+        return {"group": group, "error": f"{type(error).__name__}: {error}"[:300]}
+    choice = response.choices[0]
+    if choice.finish_reason != "stop":
+        return {"group": group, "error": f"stopped early: {choice.finish_reason}"}
+    try:
+        reading = Reading.model_validate_json(choice.message.content or "")
+    except ValidationError:
+        return {"group": group, "error": "answer did not match the format"}
+    return {
+        "group": group,
+        "model": request["model"],
+        "input_tokens": response.usage.prompt_tokens,
+        "output_tokens": response.usage.completion_tokens,
+        "reading": reading.model_dump(),
+    }
+
+
+def read_all(client: groq.Groq, requests: dict[int, dict]) -> Iterator[dict]:
+    """Yield answers as they finish. The client itself waits and retries on rate limits."""
+    with ThreadPoolExecutor(WORKERS) as pool:
+        jobs = [pool.submit(read_one, client, *item) for item in requests.items()]
         try:
-            reading = Reading.model_validate_json(text)
-        except ValidationError:
-            continue
-        yield {
-            "group": int(item.custom_id.removeprefix("group-")),
-            "model": message.model,
-            "input_tokens": message.usage.input_tokens,
-            "output_tokens": message.usage.output_tokens,
-            "reading": reading.model_dump(),
-        }
+            for job in as_completed(jobs):
+                yield job.result()
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
 
 
 def load_readings(path: Path) -> dict[int, dict]:
+    """Saved answers from the current model only, so two models can never be mixed."""
     if not path.exists():
         return {}
     lines = path.read_text(encoding="utf-8").splitlines()
-    return {row["group"]: row for row in map(json.loads, lines)}
+    return {row["group"]: row for row in map(json.loads, lines) if row["model"] == MODEL}
 
 
 def assign(prepared: pd.DataFrame, readings: dict[int, dict]) -> tuple[pd.DataFrame, dict]:
