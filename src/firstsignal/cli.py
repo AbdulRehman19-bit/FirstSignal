@@ -5,7 +5,9 @@ import argparse
 import pandas as pd
 
 from firstsignal import baselines, config, data, power
-from firstsignal.groups import build_groups
+from firstsignal.evaluate import average_precision
+from firstsignal.failures import failure_scores, visible_complaints, word_clusters
+from firstsignal.groups import build_groups, growth
 
 
 def run_data(_args) -> None:
@@ -42,6 +44,23 @@ def run_power(_args) -> None:
     save(power.pass_rates(test, growth, sizes, gains=[0, 0.25, 0.5, 1.0]), "power.csv")
 
 
+def load_visible(groups: pd.DataFrame) -> pd.DataFrame:
+    columns = ["odi", *data.GROUP, "received", "text"]
+    return visible_complaints(data.load("complaints", columns), groups)
+
+
+def run_clusters(_args) -> None:
+    """Dev years only: does grouping by similar words beat growth, and at what minimum size?"""
+    dev, _ = load_groups()
+    clusters = word_clusters(load_visible(dev))
+    overall = average_precision(dev["recalled"], growth(dev["recent"], dev["before"]))
+    rows = [{"method": "complaint growth", "average precision": overall}]
+    for size in (3, 5, 8, 12):
+        score = average_precision(dev["recalled"], failure_scores(clusters, dev, size))
+        rows.append({"method": f"word clusters, min {size}", "average precision": score})
+    save(pd.DataFrame(rows).round(3), "word_clusters_dev.csv", index=False)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="firstsignal", description=__doc__)
     steps = parser.add_subparsers(required=True, metavar="step")
@@ -51,5 +70,7 @@ def main() -> None:
     step.set_defaults(run=run_baselines)
     step = steps.add_parser("power", help="check the go/no-go test can detect a real gain")
     step.set_defaults(run=run_power)
+    step = steps.add_parser("clusters", help="try no-AI failure grouping on the dev years")
+    step.set_defaults(run=run_clusters)
     args = parser.parse_args()
     args.run(args)
