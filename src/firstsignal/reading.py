@@ -16,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Literal
 
+import httpx2
 import pandas as pd
 from google import genai
 from google.genai import errors, types
@@ -145,6 +146,8 @@ def read_one(client: genai.Client, group: int, request: dict) -> dict:
         return {"group": group, "error": "still over the per-minute limit after waiting"}
     except errors.APIError as error:
         return {"group": group, "error": f"{error.code} {error.status}"}
+    except httpx2.TransportError as error:
+        return {"group": group, "error": f"connection problem: {type(error).__name__}"}
     reason = response.candidates[0].finish_reason if response.candidates else "blocked"
     if reason != types.FinishReason.STOP:
         return {"group": group, "error": f"stopped early: {reason}"}
