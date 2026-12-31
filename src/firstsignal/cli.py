@@ -3,9 +3,11 @@
 import argparse
 import json
 from dataclasses import asdict
+from pathlib import Path
 
-import anthropic
+import groq
 import pandas as pd
+from dotenv import load_dotenv
 
 from firstsignal import baselines, config, data, power, reading
 from firstsignal.evaluate import average_precision, compare
@@ -65,7 +67,6 @@ def run_clusters(_args) -> None:
 
 
 READINGS = config.PROCESSED / "readings.jsonl"
-BATCHES = config.PROCESSED / "batches.txt"
 PREPARED = config.PROCESSED / "gate_complaints.parquet"
 
 
@@ -92,44 +93,75 @@ def load_prepared(sample: pd.DataFrame) -> pd.DataFrame:
     return pd.read_parquet(PREPARED)
 
 
+def connect() -> groq.Groq:
+    load_dotenv(config.ROOT / ".env")
+    try:
+        return groq.Groq(max_retries=8, timeout=300)
+    except groq.GroqError:
+        raise SystemExit("No GROQ_API_KEY found. Add it to .env, see .env.example.") from None
+
+
+def send(requests: dict[int, dict], path: Path) -> None:
+    """Read groups and save each answer at once, so a stopped run can be picked up again."""
+    errors, spent = [], 0.0
+    with path.open("a", encoding="utf-8", newline="\n") as file:
+        try:
+            for done, row in enumerate(reading.read_all(connect(), requests), 1):
+                if "error" in row:
+                    errors.append(row)
+                else:
+                    file.write(json.dumps(row) + "\n")
+                    file.flush()
+                    spent += reading.dollars(row["input_tokens"], row["output_tokens"])
+                if done % 25 == 0 or done == len(requests):
+                    print(f"{done}/{len(requests)}, {len(errors)} failed, ${spent:.2f}", flush=True)
+        except (groq.AuthenticationError, groq.PermissionDeniedError) as error:
+            raise SystemExit(f"Groq refused the key: {error}") from None
+    for row in errors[:5]:
+        print(f"group {row['group']}: {row['error']}")
+    if errors:
+        print("Run the same command again to retry only the failed groups.")
+
+
+def run_pilot() -> None:
+    """Try the model on a few dev groups. Never touches the go/no-go sample."""
+    dev, _ = load_groups()
+    groups = dev.sample(8, random_state=config.SEED)
+    prepared = reading.prepare(load_visible(groups), groups)
+    path = config.PROCESSED / "pilot.jsonl"
+    done = reading.load_readings(path)
+    todo = {g: r for g, r in reading.build_requests(prepared, groups).items() if g not in done}
+    if todo:
+        send(todo, path)
+    readings = reading.load_readings(path)
+    prepared = prepared[prepared["group"].isin(list(readings))]
+    for group, rows in prepared.groupby("group"):
+        print(f"\n{groups.loc[group, 'vehicle']}, {groups.loc[group, 'system']}: {len(rows)}")
+        for failure in readings[group]["reading"]["failures"]:
+            print(
+                f"  {len(failure['complaint_ids']):>3}  {failure['name']} | {failure['quote'][:80]}"
+            )
+    if len(prepared):
+        print("\nReading checks:", reading.assign(prepared, readings)[1])
+
+
 def run_read(args) -> None:
+    if args.pilot:
+        return run_pilot()
     sample = load_gate()
-    if args.collect:
-        return collect(sample)
     prepared = load_prepared(sample)
     missing = sample.index.difference(list(reading.load_readings(READINGS)))
     requests = reading.build_requests(prepared[prepared["group"].isin(missing)], sample)
     if not requests:
         print("Every group has been read. Next: python -m firstsignal gate")
         return
-    tokens, dollars = reading.estimate_cost(requests)
-    print(f"{len(requests)} groups, {len(prepared):,} complaints, about {tokens:,} input tokens")
-    print(f"Rough cost with {reading.MODEL} at batch prices: ${dollars:.2f}")
-    if not args.send:
+    tokens, cost = reading.estimate_cost(requests)
+    print(f"{len(requests)} groups to read, about {tokens:,} input tokens")
+    print(f"Rough cost with {reading.MODEL}: ${cost:.2f}")
+    if args.send:
+        send(requests, READINGS)
+    else:
         print("Nothing sent. Add --send to start.")
-        return
-    batch = anthropic.Anthropic().messages.batches.create(requests=requests)
-    with BATCHES.open("a") as file:
-        file.write(batch.id + "\n")
-    print(f"Sent as {batch.id}. Collect later with: python -m firstsignal read --collect")
-
-
-def collect(sample: pd.DataFrame) -> None:
-    if not BATCHES.exists():
-        raise SystemExit("No batch has been sent yet.")
-    client = anthropic.Anthropic()
-    readings = reading.load_readings(READINGS)
-    for batch_id in BATCHES.read_text().split():
-        status = client.messages.batches.retrieve(batch_id).processing_status
-        if status != "ended":
-            print(f"{batch_id} is still {status}. Try again later.")
-            continue
-        for row in reading.successes(client, batch_id):
-            readings.setdefault(row["group"], row)
-    with READINGS.open("w", encoding="utf-8", newline="\n") as file:
-        file.writelines(json.dumps(row) + "\n" for row in readings.values())
-    missing = len(sample.index.difference(list(readings)))
-    print(f"{len(readings)} groups read, {missing} missing. Use --send again for any missing.")
 
 
 def run_gate(_args) -> None:
@@ -144,7 +176,7 @@ def run_gate(_args) -> None:
     missing = sample.index.difference(list(readings))
     if missing.empty:
         assigned, checks = reading.assign(load_prepared(sample), readings)
-        candidates["Claude reading"] = failure_scores(assigned, sample)
+        candidates["AI reading"] = failure_scores(assigned, sample)
         print("Reading checks:", checks)
     base = sample["complaint growth"]
     rows = [
@@ -169,10 +201,10 @@ def main() -> None:
     step.set_defaults(run=run_power)
     step = steps.add_parser("clusters", help="try no-AI failure grouping on the dev years")
     step.set_defaults(run=run_clusters)
-    step = steps.add_parser("read", help="have Claude read the go/no-go sample (costs money)")
+    step = steps.add_parser("read", help="have the AI read the go/no-go sample")
     choice = step.add_mutually_exclusive_group()
-    choice.add_argument("--send", action="store_true", help="send the batch")
-    choice.add_argument("--collect", action="store_true", help="fetch finished answers")
+    choice.add_argument("--send", action="store_true", help="read every group (costs money)")
+    choice.add_argument("--pilot", action="store_true", help="try 8 dev groups (under 5 cents)")
     step.set_defaults(run=run_read)
     step = steps.add_parser("gate", help="run the go/no-go test")
     step.set_defaults(run=run_gate)

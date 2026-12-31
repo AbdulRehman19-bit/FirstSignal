@@ -50,12 +50,11 @@ uv run python -m firstsignal read        # show what the AI step would cost, sen
 uv run python -m firstsignal gate        # run the go/no-go test
 ```
 
-The AI step uses Claude and costs money, roughly $18 by a rough estimate:
+The AI step uses the open model `gpt-oss-120b` on [Groq](https://console.groq.com), at a rough cost of $2. Copy `.env.example` to `.env` and add your key. The free plan's limits are likely too small for the full run.
 
 ```
-ant auth login                                  # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
-uv run python -m firstsignal read --send        # start the batch
-uv run python -m firstsignal read --collect     # fetch the answers when it finishes
+uv run python -m firstsignal read --pilot   # try 8 groups from the older years
+uv run python -m firstsignal read --send    # read all 400 groups, safe to stop and restart
 ```
 
 NHTSA updates its files daily, so your numbers may differ slightly.
