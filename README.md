@@ -53,7 +53,7 @@ uv run python -m firstsignal gate        # run the go/no-go test
 The AI step uses `gemini-3.5-flash-lite` on Google's free tier. Create a key in [Google AI Studio](https://aistudio.google.com/apikey), copy `.env.example` to `.env` and add it. Google may use free-tier inputs to improve its products. Only public complaints are sent.
 
 ```
-uv run python -m firstsignal read --pilot   # try 8 groups from the older years
+uv run python -m firstsignal read --pilot   # try 14 groups from the older years
 uv run python -m firstsignal read --send    # read all 400 groups, about an hour, safe to stop
 ```
 

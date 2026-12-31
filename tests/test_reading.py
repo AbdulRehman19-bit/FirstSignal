@@ -7,6 +7,7 @@ from google.genai import errors, types
 
 from firstsignal.reading import (
     MODEL,
+    PROMPT,
     assign,
     build_requests,
     load_readings,
@@ -66,14 +67,20 @@ def reading(ids, quote, quote_id=1):
         "quote": quote,
         "quote_id": quote_id,
     }
-    return {"failures": [failure, {**failure, "complaint_ids": [2, 3]}], "unclear_ids": []}
+    return {"failures": [failure, {**failure, "complaint_ids": [2, 3]}], "unclear_ids": [3, 4]}
 
 
 def test_bad_ids_and_invented_quotes_are_caught():
     prepared = prepare(visible(4), GROUPS)
     table, checks = assign(prepared, {42: {"reading": reading([1, 2, 99], "caught fire")}})
     assert table["failure"].tolist() == [0, 0, 1]
-    assert checks == {"complaints": 4, "placed": 3, "quotes": 2, "exact quotes": 0}
+    assert checks == {
+        "complaints": 4,
+        "placed": 3,
+        "unclear": 1,
+        "quotes": 2,
+        "exact quotes": 0,
+    }
 
 
 def test_real_quotes_pass():
@@ -126,8 +133,13 @@ def test_errors_that_hit_every_request_stop_the_run(error):
         list(read_all(client, {1: {"model": "m"}}, seconds_between=0))
 
 
-def test_answers_from_another_model_are_ignored(tmp_path):
+def test_answers_from_another_model_or_prompt_are_ignored(tmp_path):
     path = tmp_path / "readings.jsonl"
-    rows = [{"group": 1, "model": MODEL}, {"group": 2, "model": "other"}]
+    rows = [
+        {"group": 1, "model": MODEL, "prompt": PROMPT},
+        {"group": 2, "model": "other", "prompt": PROMPT},
+        {"group": 3, "model": MODEL, "prompt": "older"},
+        {"group": 4, "model": MODEL},
+    ]
     path.write_text("\n".join(map(json.dumps, rows)))
     assert list(load_readings(path)) == [1]

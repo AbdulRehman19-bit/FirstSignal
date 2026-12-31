@@ -136,7 +136,7 @@ def send(requests: dict[int, dict], path: Path) -> None:
 def run_pilot() -> None:
     """Try the model on a few dev groups. Never touches the go/no-go sample."""
     dev, _ = load_groups()
-    groups = dev.sample(8, random_state=config.SEED)
+    groups = dev.sample(14, random_state=config.SEED)
     prepared = reading.prepare(load_visible(groups), groups)
     path = config.PROCESSED / "pilot.jsonl"
     done = reading.load_readings(path)
@@ -213,7 +213,7 @@ def main() -> None:
     step = steps.add_parser("read", help="have the AI read the go/no-go sample")
     choice = step.add_mutually_exclusive_group()
     choice.add_argument("--send", action="store_true", help="read every group")
-    choice.add_argument("--pilot", action="store_true", help="try 8 dev groups")
+    choice.add_argument("--pilot", action="store_true", help="try 14 dev groups")
     step.set_defaults(run=run_read)
     step = steps.add_parser("gate", help="run the go/no-go test")
     step.set_defaults(run=run_gate)
