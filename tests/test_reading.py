@@ -6,6 +6,7 @@ import pandas as pd
 import pytest
 from google.genai import errors, types
 
+from firstsignal import cli
 from firstsignal.reading import (
     MODEL,
     PROMPT,
@@ -146,3 +147,21 @@ def test_answers_from_another_model_or_prompt_are_ignored(tmp_path):
     ]
     path.write_text("\n".join(map(json.dumps, rows)))
     assert list(load_readings(path)) == [1]
+
+
+def test_failure_reasons_are_shown_even_when_the_daily_limit_stops_the_run(
+    monkeypatch, tmp_path, capsys
+):
+    def rows(_client, _requests):
+        yield {"group": 1, "error": "503 UNAVAILABLE"}
+        yield {"group": 2, "reading": {}}
+        details = {"error": {"message": "quota", "status": "RESOURCE_EXHAUSTED", "id": "PerDay"}}
+        raise errors.ClientError(429, details)
+
+    monkeypatch.setattr(cli, "connect", lambda: None)
+    monkeypatch.setattr(cli.reading, "read_all", rows)
+    path = tmp_path / "answers.jsonl"
+    with pytest.raises(SystemExit, match="free limit is used up"):
+        cli.send({1: {}, 2: {}, 3: {}}, path)
+    assert "1 failed: 503 UNAVAILABLE" in capsys.readouterr().out
+    assert len(path.read_text(encoding="utf-8").splitlines()) == 1
