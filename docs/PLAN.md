@@ -28,12 +28,23 @@ Only 10-11% of vehicle recalls in 2016-25 had 10 or more earlier matching compla
 
 ## Week 1: go or no-go
 
-1. Sample about 60 groups that led to a recall and 140 that didn't. Pick them by a fixed rule from all vehicles, not by hand.
+1. Sample 120 groups that led to a recall and 280 that didn't (see the note below). Pick them by a fixed rule from all vehicles, not by hand.
 2. Have the model extract `{part, failure, consequence, quote}` from each complaint, with make, model and year hidden.
 3. Group by failure and measure growth within each group.
 4. Reweight results to the true rate, where about 6% of groups lead to a recall.
 
 **Suggested pass mark (fix it before running):** average precision at least 25% better than complaint growth, and ahead in at least 90% of bootstrap resamples.
+
+**Sample size, changed on 31 December 2026 before any AI result existed:** the first plan was 60 + 140 groups. A simulation (`python -m firstsignal power`) showed that was too small.
+
+| True improvement over complaint growth | Passes with 60 + 140 | Passes with 120 + 280 |
+|---|---|---|
+| None | 11% | 5% |
+| +25% (right at the pass mark) | 39% | 45% |
+| +50% | 77% | 89% |
+| +100% | 100% | 100% |
+
+Even the larger test will often miss an improvement of only 25%, so a narrow fail is not proof that reading adds nothing.
 
 **If it fails:** switch to the runner-up below. Count complaints and tokens first to estimate the API cost.
 

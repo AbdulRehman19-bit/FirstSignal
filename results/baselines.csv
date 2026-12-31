@@ -1,0 +1,5 @@
+method,average precision,top 100
+chance,0.069,0.069
+complaint count,0.084,0.11
+complaint growth,0.161,0.25
+numeric model,0.17,0.29
