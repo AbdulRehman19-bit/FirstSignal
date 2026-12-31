@@ -108,18 +108,21 @@ def test_failed_answers_are_reported_not_dropped():
             "good": ("stop", json.dumps(reading([1], "x"))),
             "cut off": ("length", "{"),
             "wrong shape": ("stop", "{}"),
-            "too large": http_error(groq.APIStatusError, 413),
+            "server error": http_error(groq.InternalServerError, 500),
         }
     )
-    names = ["good", "cut off", "wrong shape", "too large"]
+    names = ["good", "cut off", "wrong shape", "server error"]
     rows = {r["group"]: r for r in read_all(client, {i: {"model": n} for i, n in enumerate(names)})}
     assert len(rows) == 4 and "error" not in rows[0]
     assert all("error" in rows[i] for i in (1, 2, 3))
 
 
-def test_a_rejected_key_stops_the_run():
-    client = fake_client({"m": http_error(groq.AuthenticationError, 401)})
-    with pytest.raises(groq.AuthenticationError):
+@pytest.mark.parametrize(
+    ("kind", "status"), [(groq.AuthenticationError, 401), (groq.APIStatusError, 413)]
+)
+def test_errors_that_retrying_cannot_fix_stop_the_run(kind, status):
+    client = fake_client({"m": http_error(kind, status)})
+    with pytest.raises(kind):
         list(read_all(client, {1: {"model": "m"}}))
 
 

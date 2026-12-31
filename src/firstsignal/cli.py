@@ -117,6 +117,11 @@ def send(requests: dict[int, dict], path: Path) -> None:
                     print(f"{done}/{len(requests)}, {len(errors)} failed, ${spent:.2f}", flush=True)
         except (groq.AuthenticationError, groq.PermissionDeniedError) as error:
             raise SystemExit(f"Groq refused the key: {error}") from None
+        except groq.APIStatusError:
+            raise SystemExit(
+                "Stopped: a group is larger than your Groq plan allows per minute. "
+                "The Developer plan is needed. Answers so far are saved."
+            ) from None
     for row in errors[:5]:
         print(f"group {row['group']}: {row['error']}")
     if errors:
