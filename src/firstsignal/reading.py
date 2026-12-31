@@ -134,6 +134,10 @@ def read_one(client: groq.Groq, group: int, request: dict) -> dict:
         response = client.chat.completions.create(**request)
     except (groq.AuthenticationError, groq.PermissionDeniedError):
         raise  # every other request would fail the same way
+    except groq.APIStatusError as error:
+        if error.status_code == 413:
+            raise  # over the plan's per-minute limit, which waiting cannot fix
+        return {"group": group, "error": f"{type(error).__name__}: {error}"[:300]}
     except groq.APIError as error:
         return {"group": group, "error": f"{type(error).__name__}: {error}"[:300]}
     choice = response.choices[0]
