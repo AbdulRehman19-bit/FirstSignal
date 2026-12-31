@@ -1,0 +1,4 @@
+method,baseline,candidate,gain,gain_low,gain_high,win_rate,passed
+complaint count,0.211,0.102,-0.518,-0.702,-0.176,0.004,False
+numeric model,0.211,0.23,0.087,-0.159,0.398,0.746,False
+word clusters,0.211,0.206,-0.025,-0.231,0.217,0.41,False
