@@ -1,10 +1,9 @@
 import json
 from types import SimpleNamespace as NS
 
-import groq
-import httpx
 import pandas as pd
 import pytest
+from google.genai import errors, types
 
 from firstsignal.reading import (
     MODEL,
@@ -48,7 +47,7 @@ def test_mask_catches_plurals_short_dates_and_links():
 
 def test_request_reveals_neither_vehicle_nor_which_complaints_are_recent():
     requests = build_requests(prepare(visible(6), GROUPS), GROUPS)
-    sent = json.dumps(requests[42]["messages"]).lower()
+    sent = (requests[42]["contents"] + str(requests[42]["config"])).lower()
     assert not any(word in sent for word in ("chevy", "bolt", "2020", "recent"))
     assert list(requests) == [42] and sent.count("<complaint id") == 6
 
@@ -84,46 +83,47 @@ def test_real_quotes_pass():
 
 
 def fake_client(answers):
-    """Stands in for Groq: each request's model name picks its answer."""
+    """Stands in for Gemini: each request's model name picks its answer."""
 
-    def create(model, **_):
+    def generate_content(model, **_):
         answer = answers[model]
         if isinstance(answer, Exception):
             raise answer
         reason, text = answer
-        choice = NS(finish_reason=reason, message=NS(content=text))
-        return NS(choices=[choice], usage=NS(prompt_tokens=10, completion_tokens=5))
+        usage = NS(prompt_token_count=10, candidates_token_count=5, thoughts_token_count=None)
+        return NS(candidates=[NS(finish_reason=reason)], text=text, usage_metadata=usage)
 
-    return NS(chat=NS(completions=NS(create=create)))
+    return NS(models=NS(generate_content=generate_content))
 
 
-def http_error(kind, status):
-    response = httpx.Response(status, request=httpx.Request("POST", "https://example.test"))
-    return kind("no", response=response, body=None)
+def client_error(code, quota=""):
+    return errors.ClientError(code, {"error": {"message": "no", "status": "X", "quota": quota}})
+
+
+STOP, CUT = types.FinishReason.STOP, types.FinishReason.MAX_TOKENS
 
 
 def test_failed_answers_are_reported_not_dropped():
-    client = fake_client(
-        {
-            "good": ("stop", json.dumps(reading([1], "x"))),
-            "cut off": ("length", "{"),
-            "wrong shape": ("stop", "{}"),
-            "server error": http_error(groq.InternalServerError, 500),
-        }
-    )
-    names = ["good", "cut off", "wrong shape", "server error"]
-    rows = {r["group"]: r for r in read_all(client, {i: {"model": n} for i, n in enumerate(names)})}
-    assert len(rows) == 4 and "error" not in rows[0]
-    assert all("error" in rows[i] for i in (1, 2, 3))
+    answers = [
+        (STOP, json.dumps(reading([1], "x"))),
+        (CUT, "{"),
+        (STOP, "{}"),
+        (STOP, None),
+        client_error(429, "RequestsPerMinute"),
+        errors.ServerError(503, {"error": {"message": "busy", "status": "UNAVAILABLE"}}),
+    ]
+    client = fake_client(dict(enumerate(answers)))
+    requests = {i: {"model": i} for i in range(len(answers))}
+    rows = {row["group"]: row for row in read_all(client, requests, seconds_between=0)}
+    assert rows[0]["output_tokens"] == 5 and "error" not in rows[0]
+    assert len(rows) == 6 and all("error" in rows[i] for i in range(1, 6))
 
 
-@pytest.mark.parametrize(
-    ("kind", "status"), [(groq.AuthenticationError, 401), (groq.APIStatusError, 413)]
-)
-def test_errors_that_retrying_cannot_fix_stop_the_run(kind, status):
-    client = fake_client({"m": http_error(kind, status)})
-    with pytest.raises(kind):
-        list(read_all(client, {1: {"model": "m"}}))
+@pytest.mark.parametrize("error", [client_error(400), client_error(429, "RequestsPerDay")])
+def test_errors_that_hit_every_request_stop_the_run(error):
+    client = fake_client({"m": error})
+    with pytest.raises(errors.ClientError):
+        list(read_all(client, {1: {"model": "m"}}, seconds_between=0))
 
 
 def test_answers_from_another_model_are_ignored(tmp_path):

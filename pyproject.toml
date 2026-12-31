@@ -5,7 +5,7 @@ description = "Tests whether reading car complaints flags defects better than co
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-    "groq>=1.7.0",
+    "google-genai>=3.12.0",
     "joblib>=1.4",
     "numpy>=2.0",
     "pandas>=2.2",

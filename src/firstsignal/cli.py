@@ -2,12 +2,14 @@
 
 import argparse
 import json
+import os
 from dataclasses import asdict
 from pathlib import Path
 
-import groq
 import pandas as pd
 from dotenv import load_dotenv
+from google import genai
+from google.genai import errors, types
 
 from firstsignal import baselines, config, data, power, reading
 from firstsignal.evaluate import average_precision, compare
@@ -93,38 +95,41 @@ def load_prepared(sample: pd.DataFrame) -> pd.DataFrame:
     return pd.read_parquet(PREPARED)
 
 
-def connect() -> groq.Groq:
+def connect() -> genai.Client:
     load_dotenv(config.ROOT / ".env")
-    try:
-        return groq.Groq(max_retries=8, timeout=300)
-    except groq.GroqError:
-        raise SystemExit("No GROQ_API_KEY found. Add it to .env, see .env.example.") from None
+    key = os.environ.get("GEMINI_API_KEY")
+    if not key:
+        raise SystemExit("No GEMINI_API_KEY found. Add it to .env, see .env.example.")
+    retry = types.HttpRetryOptions(
+        attempts=5, initial_delay=10, max_delay=60, http_status_codes=[429, 500, 502, 503, 504]
+    )
+    options = types.HttpOptions(timeout=300_000, retry_options=retry)
+    return genai.Client(api_key=key, http_options=options)
 
 
 def send(requests: dict[int, dict], path: Path) -> None:
     """Read groups and save each answer at once, so a stopped run can be picked up again."""
-    errors, spent = [], 0.0
+    failed = []
     with path.open("a", encoding="utf-8", newline="\n") as file:
         try:
             for done, row in enumerate(reading.read_all(connect(), requests), 1):
                 if "error" in row:
-                    errors.append(row)
+                    failed.append(row)
                 else:
                     file.write(json.dumps(row) + "\n")
                     file.flush()
-                    spent += reading.dollars(row["input_tokens"], row["output_tokens"])
                 if done % 25 == 0 or done == len(requests):
-                    print(f"{done}/{len(requests)}, {len(errors)} failed, ${spent:.2f}", flush=True)
-        except (groq.AuthenticationError, groq.PermissionDeniedError) as error:
-            raise SystemExit(f"Groq refused the key: {error}") from None
-        except groq.APIStatusError:
-            raise SystemExit(
-                "Stopped: a group is larger than your Groq plan allows per minute. "
-                "The Developer plan is needed. Answers so far are saved."
-            ) from None
-    for row in errors[:5]:
+                    print(f"{done}/{len(requests)}, {len(failed)} failed", flush=True)
+        except errors.ClientError as error:
+            if reading.is_daily_limit(error):
+                raise SystemExit(
+                    "Today's free limit is used up. Answers so far are saved. "
+                    "Run the same command again tomorrow."
+                ) from None
+            raise SystemExit(f"Gemini refused the request: {error.message}") from None
+    for row in failed[:5]:
         print(f"group {row['group']}: {row['error']}")
-    if errors:
+    if failed:
         print("Run the same command again to retry only the failed groups.")
 
 
@@ -160,9 +165,8 @@ def run_read(args) -> None:
     if not requests:
         print("Every group has been read. Next: python -m firstsignal gate")
         return
-    tokens, cost = reading.estimate_cost(requests)
-    print(f"{len(requests)} groups to read, about {tokens:,} input tokens")
-    print(f"Rough cost with {reading.MODEL}: ${cost:.2f}")
+    minutes = len(requests) * reading.SECONDS_BETWEEN / 60
+    print(f"{len(requests)} groups to read with {reading.MODEL}, at least {minutes:.0f} minutes")
     if args.send:
         send(requests, READINGS)
     else:
@@ -208,8 +212,8 @@ def main() -> None:
     step.set_defaults(run=run_clusters)
     step = steps.add_parser("read", help="have the AI read the go/no-go sample")
     choice = step.add_mutually_exclusive_group()
-    choice.add_argument("--send", action="store_true", help="read every group (costs money)")
-    choice.add_argument("--pilot", action="store_true", help="try 8 dev groups (under 5 cents)")
+    choice.add_argument("--send", action="store_true", help="read every group")
+    choice.add_argument("--pilot", action="store_true", help="try 8 dev groups")
     step.set_defaults(run=run_read)
     step = steps.add_parser("gate", help="run the go/no-go test")
     step.set_defaults(run=run_gate)

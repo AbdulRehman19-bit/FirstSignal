@@ -46,7 +46,7 @@ Only 10-11% of vehicle recalls in 2016-25 had 10 or more earlier matching compla
 
 Even the larger test will often miss an improvement of only 25%, so a narrow fail is not proof that reading adds nothing.
 
-**Model, fixed on 31 December 2026 before any AI result existed:** `openai/gpt-oss-120b` on Groq, chosen for cost. The verdict comes from this model's one full run. Trying models until one passes would make the test meaningless, so any other model is a separate, clearly labelled experiment. A fail may mean this model reads poorly, not that reading is useless. Prompt fixes are allowed only from the 8-group trial on 2016-19 data, before the full run.
+**Model, fixed on 31 December 2026 before any AI result existed:** `gemini-3.5-flash-lite` on Google's free tier, because the project has no budget. An earlier choice, `openai/gpt-oss-120b` on Groq, was dropped when its free plan rejected most requests as too large. It had read two groups from the 2016-19 trial and none from the test. The verdict comes from this model's one full run. Trying models until one passes would make the test meaningless, so any other model is a separate, clearly labelled experiment. A fail may mean this model reads poorly, not that reading is useless. Prompt fixes are allowed only from the 8-group trial on 2016-19 data, before the full run.
 
 **If it fails:** switch to the runner-up below. Count complaints and tokens first to estimate the API cost.
 

@@ -1,4 +1,4 @@
-"""Have an open model on Groq read each group's complaints and sort them by what actually failed.
+"""Have Gemini read each group's complaints and sort them by what actually failed.
 
 The model is never asked about recalls. It sees complaints in random order with the make,
 model, years, numeric dates and recall numbers masked, so it has little to recognise the
@@ -8,25 +8,26 @@ Code, not the model, then measures growth.
 
 import json
 import re
+import threading
+import time
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Literal
 
-import groq
 import pandas as pd
+from google import genai
+from google.genai import errors, types
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from firstsignal import config
 
 # Chosen before any result was seen (docs/PLAN.md). Changing it means a new experiment.
-MODEL = "openai/gpt-oss-120b"
-MAX_TOKENS = 16_000
+MODEL = "gemini-3.5-flash-lite"
+MAX_TOKENS = 32_000  # includes the model's thinking
 MAX_COMPLAINTS = 200  # larger groups are sampled evenly across both years
 WORKERS = 4
-
-# Dollars per million tokens (input, output), from console.groq.com/docs/models.
-PRICE = (0.33, 0.71)
+SECONDS_BETWEEN = 7  # stays under 10 requests a minute, the reported free limit
 
 SYSTEM = """You sort car owners' safety complaints by what physically failed.
 
@@ -97,17 +98,17 @@ def build_request(system: str, rows: pd.DataFrame) -> dict:
         f'<complaint id="{i}">{text}</complaint>'
         for i, text in zip(rows["id"], rows["text"], strict=True)
     )
-    schema = {"name": "reading", "strict": True, "schema": Reading.model_json_schema()}
     return {
         "model": MODEL,
-        "max_completion_tokens": MAX_TOKENS,
-        "reasoning_effort": "medium",
-        "seed": config.SEED,
-        "response_format": {"type": "json_schema", "json_schema": schema},
-        "messages": [
-            {"role": "system", "content": SYSTEM},
-            {"role": "user", "content": f"Vehicle system: {system}\n\n{complaints}"},
-        ],
+        "contents": f"Vehicle system: {system}\n\n{complaints}",
+        "config": types.GenerateContentConfig(
+            system_instruction=SYSTEM,
+            max_output_tokens=MAX_TOKENS,
+            seed=config.SEED,
+            thinking_config=types.ThinkingConfig(thinking_level="HIGH"),
+            response_mime_type="application/json",
+            response_json_schema=Reading.model_json_schema(),
+        ),
     }
 
 
@@ -118,48 +119,53 @@ def build_requests(prepared: pd.DataFrame, groups: pd.DataFrame) -> dict[int, di
     }
 
 
-def dollars(input_tokens: int, output_tokens: int) -> float:
-    return (input_tokens * PRICE[0] + output_tokens * PRICE[1]) / 1e6
+def is_daily_limit(error: errors.ClientError) -> bool:
+    return error.code == 429 and "PerDay" in str(error.details)
 
 
-def estimate_cost(requests: dict[int, dict], output_tokens: int = 3000) -> tuple[int, float]:
-    """Rough input tokens and dollars, at about 3.5 characters a token. Sends nothing."""
-    tokens = int(sum(len(json.dumps(request)) for request in requests.values()) / 3.5)
-    return tokens, dollars(tokens, len(requests) * output_tokens)
+def read_one(client: genai.Client, group: int, request: dict) -> dict:
+    """One group's answer, or the reason there is no usable one.
 
-
-def read_one(client: groq.Groq, group: int, request: dict) -> dict:
-    """One group's answer, or the reason there is no usable one."""
+    Errors that would hit every other request too (bad key, daily limit) are raised instead.
+    """
     try:
-        response = client.chat.completions.create(**request)
-    except (groq.AuthenticationError, groq.PermissionDeniedError):
-        raise  # every other request would fail the same way
-    except groq.APIStatusError as error:
-        if error.status_code == 413:
-            raise  # over the plan's per-minute limit, which waiting cannot fix
-        return {"group": group, "error": f"{type(error).__name__}: {error}"[:300]}
-    except groq.APIError as error:
-        return {"group": group, "error": f"{type(error).__name__}: {error}"[:300]}
-    choice = response.choices[0]
-    if choice.finish_reason != "stop":
-        return {"group": group, "error": f"stopped early: {choice.finish_reason}"}
+        response = client.models.generate_content(**request)
+    except errors.ClientError as error:
+        if error.code != 429 or is_daily_limit(error):
+            raise
+        return {"group": group, "error": "still over the per-minute limit after waiting"}
+    except errors.APIError as error:
+        return {"group": group, "error": f"{error.code} {error.status}"}
+    reason = response.candidates[0].finish_reason if response.candidates else "blocked"
+    if reason != types.FinishReason.STOP:
+        return {"group": group, "error": f"stopped early: {reason}"}
     try:
-        reading = Reading.model_validate_json(choice.message.content or "")
+        reading = Reading.model_validate_json(response.text or "")
     except ValidationError:
         return {"group": group, "error": "answer did not match the format"}
+    usage = response.usage_metadata
     return {
         "group": group,
         "model": request["model"],
-        "input_tokens": response.usage.prompt_tokens,
-        "output_tokens": response.usage.completion_tokens,
+        "input_tokens": usage.prompt_token_count,
+        "output_tokens": (usage.candidates_token_count or 0) + (usage.thoughts_token_count or 0),
         "reading": reading.model_dump(),
     }
 
 
-def read_all(client: groq.Groq, requests: dict[int, dict]) -> Iterator[dict]:
-    """Yield answers as they finish. The client itself waits and retries on rate limits."""
+def read_all(
+    client: genai.Client, requests: dict[int, dict], seconds_between: float = SECONDS_BETWEEN
+) -> Iterator[dict]:
+    """Yield answers as they finish, starting requests at a steady pace."""
+    turn = threading.Lock()
+
+    def paced(group: int, request: dict) -> dict:
+        with turn:
+            time.sleep(seconds_between)
+        return read_one(client, group, request)
+
     with ThreadPoolExecutor(WORKERS) as pool:
-        jobs = [pool.submit(read_one, client, *item) for item in requests.items()]
+        jobs = [pool.submit(paced, *item) for item in requests.items()]
         try:
             for job in as_completed(jobs):
                 yield job.result()
