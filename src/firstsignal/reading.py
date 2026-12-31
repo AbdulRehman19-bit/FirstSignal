@@ -1,8 +1,9 @@
 """Have Claude read each group's complaints and sort them by what actually failed.
 
 The model is never asked about recalls. It sees complaints in random order with the make,
-model, years, dates and recall numbers hidden, so it cannot lean on remembered history or
-see which complaints are recent. Code, not the model, then measures growth.
+model, years, numeric dates and recall numbers masked, so it has little to recognise the
+vehicle by and is not told which complaints are recent. Nicknames can still slip through.
+Code, not the model, then measures growth.
 """
 
 import json
@@ -62,13 +63,15 @@ _ALIASES = {"CHEVROLET": ["CHEVY"], "VOLKSWAGEN": ["VW"], "MERCEDES-BENZ": ["MER
 
 
 def mask(text: str, make: str, model: str) -> str:
-    """Hide anything that would let the model recognise the vehicle or a known recall."""
+    """Hide names, years, dates and recall numbers that would identify the vehicle."""
+    text = re.sub(r"\bhttps?://\S+", "[LINK]", text, flags=re.I)
     text = re.sub(r"\b[A-HJ-NPR-Z0-9]{17}\b", "[VIN]", text, flags=re.I)
     text = re.sub(r"\b\d{2}[VE]-?\d{3}(-?\d{3})?\b", "[RECALL]", text, flags=re.I)
     names = [make, model, *_ALIASES.get(make, [])]
     names += [word for word in re.split(r"[\s/-]+", f"{make} {model}") if len(word) > 1]
     pattern = "|".join(re.escape(n) for n in sorted(set(names), key=len, reverse=True))
-    text = re.sub(rf"(?<!\w)({pattern})(?!\w)", "[VEHICLE]", text, flags=re.I)
+    text = re.sub(rf"(?<!\w)({pattern})('?s)?(?!\w)", "[VEHICLE]", text, flags=re.I)
+    text = re.sub(r"\b\d{1,2}([/-])\d{1,2}\1(\d{4}|\d{2})\b", "[DATE]", text)
     return re.sub(r"\b(19|20)\d\d\b", "[YEAR]", text)
 
 
