@@ -46,15 +46,15 @@ uv sync
 uv run python -m firstsignal data        # download and tidy NHTSA's files (about 400 MB)
 uv run python -m firstsignal baselines   # score the no-AI methods
 uv run python -m firstsignal power       # check the test is large enough
-uv run python -m firstsignal read        # show what the AI step would cost, sends nothing
+uv run python -m firstsignal read        # show how long the AI step would take, sends nothing
 uv run python -m firstsignal gate        # run the go/no-go test
 ```
 
-The AI step uses the open model `gpt-oss-120b` on [Groq](https://console.groq.com), at a rough cost of $2. Copy `.env.example` to `.env` and add your key. The free plan's limits are likely too small for the full run.
+The AI step uses `gemini-3.5-flash-lite` on Google's free tier. Create a key in [Google AI Studio](https://aistudio.google.com/apikey), copy `.env.example` to `.env` and add it. Google may use free-tier inputs to improve its products. Only public complaints are sent.
 
 ```
 uv run python -m firstsignal read --pilot   # try 8 groups from the older years
-uv run python -m firstsignal read --send    # read all 400 groups, safe to stop and restart
+uv run python -m firstsignal read --send    # read all 400 groups, about an hour, safe to stop
 ```
 
 NHTSA updates its files daily, so your numbers may differ slightly.
