@@ -22,11 +22,16 @@ def visible(n):
 
 
 def test_mask_hides_the_vehicle_years_and_recalls():
-    text = (
-        "2019 Chevrolet BOLT EV, chevy dealer cited recall 21V-650, VIN 1G1FY6S00L4100001. Bolts ok"
-    )
+    text = "2019 Chevrolet BOLT EV, chevy dealer cited recall 21V-650, VIN 1G1FY6S00L4100001"
     assert mask(text, "CHEVROLET", "BOLT EV") == (
-        "[YEAR] [VEHICLE] [VEHICLE], [VEHICLE] dealer cited recall [RECALL], VIN [VIN]. Bolts ok"
+        "[YEAR] [VEHICLE] [VEHICLE], [VEHICLE] dealer cited recall [RECALL], VIN [VIN]"
+    )
+
+
+def test_mask_catches_plurals_short_dates_and_links():
+    text = "Our 20 SPRINTERS rolled on 1/5/22, see HTTPS://YOUTU.BE/abc. The sprint ended"
+    assert mask(text, "FREIGHTLINER", "SPRINTER") == (
+        "Our 20 [VEHICLE] rolled on [DATE], see [LINK] The sprint ended"
     )
 
 
