@@ -7,6 +7,7 @@ ROOT = Path(__file__).resolve().parents[2]
 DATA = ROOT / "data"
 RAW = DATA / "raw"
 PROCESSED = DATA / "processed"
+RESULTS = ROOT / "results"
 
 NHTSA = "https://static.nhtsa.gov/odi/ffdd"
 SOURCES = {
@@ -24,5 +25,9 @@ DEV_CUTOFFS = [date(y, 1, 1) for y in range(2016, 2020)]
 TEST_CUTOFFS = [date(y, 1, 1) for y in range(2022, 2025)]
 # Kept back for the final result. Nothing before the final run may read its labels.
 HOLDOUT_CUTOFFS = [date(2025, 1, 1)]
+
+# Groups that led to a recall, and groups that did not. See results/power.csv for why
+# this is larger than the 60 + 140 first planned.
+GATE_SAMPLE = (120, 280)
 
 SEED = 20261231
